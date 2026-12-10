@@ -4,9 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Trade Timer</title>
-<meta name="claude:search" content="A futuristic glass-style trade timer with flip-clock digits over a ticking dial. Set any number of minutes, start the countdown, and get a browser notification saying IT'S TIME TO TAKE A TRADE when it ends. The clock then counts up until you press Trade Complete. Black and gray only. Also called an interval timer or trading reminder.">
 <meta name="theme-color" content="#000000">
 <meta name="color-scheme" content="dark">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Trade Timer">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/png" href="./icon-192.png">
+<link rel="apple-touch-icon" href="./icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Chakra+Petch:wght@400;500;600&display=swap" rel="stylesheet">
@@ -34,7 +39,8 @@ background:repeating-conic-gradient(rgba(255,255,255,.17) 0 .5deg,transparent .5
 border:1px solid var(--edge);border-radius:24px;box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 24px 60px rgba(0,0,0,.55)}
 
 .top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 12px;border-radius:18px}
-.tools{flex-basis:100%;display:flex;justify-content:flex-end;gap:6px}
+.tools{flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
+#install{margin-right:auto}
 .brand{display:flex;align-items:center;gap:9px;font-weight:600;letter-spacing:.02em;margin-right:auto}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--dim);box-shadow:0 0 0 3px rgba(255,255,255,.05)}
 [data-state=running] .dot{background:#cfcfd3;animation:blink 1.6s ease-in-out infinite}
@@ -125,6 +131,7 @@ text-align:center;font-size:14px;opacity:0;pointer-events:none;transition:opacit
     <button class="chip" id="alerts" data-s="default">Enable alerts</button>
     <time id="now">--:--</time>
     <div class="tools">
+      <button class="btn sm" id="install" hidden>Install app</button>
       <button class="btn sm main" id="start">Start</button>
       <button class="btn sm" id="reset" disabled>Cancel</button>
       <button class="btn sm done" id="done" disabled>Trade Complete</button>
@@ -202,11 +209,21 @@ function toast(msg){const t=$("toast");t.textContent=msg;t.classList.add("on");c
 const perm=()=>"Notification" in window?Notification.permission:"unsupported";
 function paintChip(){const p=perm(),c=$("alerts");c.dataset.s=p;
   c.textContent=p==="granted"?"Alerts on":p==="denied"?"Alerts blocked":p==="default"?"Enable alerts":"No alert support"}
-function fire(title,body,sticky){
-  if(perm()!=="granted")return null;
-  try{const n=new Notification(title,{body,tag:"trade-timer",renotify:true,requireInteraction:!!sticky,vibrate:[300,150,300,150,600]});
-    n.onclick=()=>{try{window.focus();n.close()}catch(e){}};return n}catch(e){return null}
+/* Android Chrome only allows notifications through the service worker, so use that first */
+async function fire(title,body,sticky){
+  if(perm()!=="granted")return false;
+  const o={body,icon:"./icon-192.png",tag:"trade-timer",renotify:true,requireInteraction:!!sticky,vibrate:[300,150,300,150,600]};
+  try{
+    const reg=await Promise.race([navigator.serviceWorker.ready,new Promise(r=>setTimeout(()=>r(null),3000))]);
+    if(reg){await reg.showNotification(title,o);return true}
+  }catch(e){}
+  try{new Notification(title,o);return true}catch(e){return false}
 }
+async function closeNotes(){
+  try{const reg=await navigator.serviceWorker.getRegistration();
+    if(reg)(await reg.getNotifications({tag:"trade-timer"})).forEach(n=>n.close())}catch(e){}
+}
+function regSW(){try{navigator.serviceWorker.register("./sw.js").catch(()=>{})}catch(e){}}
 function granted(res){paintChip();
   if(res==="granted"&&!welcomed){welcomed=true;fire("Alerts are on","You will see IT'S TIME TO TAKE A TRADE when your timer ends.");toast("Alerts enabled")}}
 function ask(){
@@ -256,7 +273,7 @@ function tick(){
 function finish(){
   if(state!=="running")return;
   state="overtime";save();ui();tick();
-  cur=fire("IT'S TIME TO TAKE A TRADE","Timer finished. Place your trade, then press Trade Complete.",true);
+  fire("IT'S TIME TO TAKE A TRADE","Open Trade Timer and press Trade Complete after your trade.",true);
   beep();try{navigator.vibrate&&navigator.vibrate([300,150,300,150,600])}catch(e){}
 }
 function start(){
@@ -269,7 +286,7 @@ function cancel(){if(state!=="running")return;state="idle";save();unlock();ui();
 function complete(){
   if(state!=="overtime")return;
   const waited=Math.floor((Date.now()-endAt)/1000);
-  try{cur&&cur.close()}catch(e){}cur=null;
+  closeNotes();
   state="idle";save();unlock();ui();toast("Trade complete. You waited "+fmt(waited)+" after the alert.");
 }
 
@@ -284,15 +301,8 @@ $("start").onclick=start;$("reset").onclick=cancel;$("done").onclick=complete;
 document.addEventListener("pointerdown",ask,{once:true});
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"){lock();tick()}});
 
-/* ---------- boot ---------- */
-const s=load();
-if(s&&s.state!=="idle"&&s.endAt){mins=s.mins||10;state=s.state;endAt=s.endAt;$("mins").value=mins;lock()}
-paintChip();ui();tick();
-if(state==="running"&&Date.now()>=endAt)finish();
-setInterval(tick,250);
-try{const w=new Worker(URL.createObjectURL(new Blob(["setInterval(()=>postMessage(0),250)"],{type:"text/javascript"})));w.onmessage=tick;w.onerror=()=>{}}catch(e){}
-setTimeout(ask,350);
-})();
-</script>
-</body>
-</html>
+/* ---------- install as app ---------- */
+let ip=null;
+window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();ip=e;$("install").hidden=false});
+$("install").onclick=async()=>{if(!ip)return;ip.prompt();try{await ip.userChoice}catch(e){}ip=null;$("install").hidden=true};
+window.addEventListener("appinstalled",()=>{$("
